@@ -23,11 +23,17 @@ size_t kp_optimize(const uint8_t *src, size_t len, int progressive, uint8_t **ou
     tj3Destroy(h);
     return rc==0 ? size : 0;
 #else
+    (void)progressive;
     tjhandle h=tjInitTransform();
     if (!h) return 0;
     unsigned long size=0;
     tjtransform t={0};
-    t.options=TJXOPT_OPTIMIZE | (progressive?TJXOPT_PROGRESSIVE:0);
+#ifdef TJXOPT_OPTIMIZE
+    t.options |= TJXOPT_OPTIMIZE;
+#endif
+#ifdef TJXOPT_PROGRESSIVE
+    if (progressive) t.options |= TJXOPT_PROGRESSIVE;
+#endif
     int rc=tjTransform(h,src,(unsigned long)len,1,out,&size,&t,0);
     tjDestroy(h);
     return rc==0 ? (size_t)size : 0;

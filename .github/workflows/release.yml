@@ -133,12 +133,36 @@ jobs:
 
   build-web:
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Install native codec development headers
+      - name: Cache static native codecs
+        id: codec-cache
+        uses: actions/cache@v4
+        with:
+          path: codec-prefix
+          key: codecs-${{ runner.os }}-${{ runner.arch }}-webp1.6.0-jpeg3.1.2
+      - name: Build static native codecs
+        if: steps.codec-cache.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebp-dev libturbojpeg0-dev pkg-config
+          prefix="$PWD/codec-prefix"
+          git clone --depth 1 --branch v1.6.0 https://github.com/webmproject/libwebp.git webp-src
+          git clone --depth 1 --branch 3.1.2 https://github.com/libjpeg-turbo/libjpeg-turbo.git jpeg-src
+          cmake -S webp-src -B webp-build \
+            -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF \
+            -DWEBP_BUILD_DWEBP=OFF -DWEBP_BUILD_VWEBP=OFF -DWEBP_BUILD_GIF2WEBP=OFF \
+            -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_WEBPMUX=OFF \
+            -DWEBP_BUILD_LIBWEBPMUX=ON
+          cmake --build webp-build --config Release --target install --parallel 3
+          cmake -S jpeg-src -B jpeg-build \
+            -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TURBOJPEG=ON -DWITH_SIMD=OFF
+          cmake --build jpeg-build --config Release --target install --parallel 3
+      - name: Set KP_PREFIX
+        run: echo "KP_PREFIX=$PWD/codec-prefix" >> "$GITHUB_ENV"
       - name: Test & build web server
         run: |
           cargo test --release --locked

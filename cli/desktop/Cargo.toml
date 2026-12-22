@@ -10,6 +10,8 @@ path="src/main.rs"
 [dependencies]
 gpui={version="0.2.2",features=["runtime_shaders"]}
 kp-image={path=".."}
+# Keep libc <=0.2.189 until gpui drops xattr 0.2.3 (which references libc::ENOATTR on Linux).
+libc=">=0.2.150, <=0.2.189"
 serde_json="1"
 
 [profile.release]
