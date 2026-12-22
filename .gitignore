@@ -1,0 +1,12 @@
+/target/
+/cli/target/
+/cli/desktop/target/
+/.build/
+/dist/
+/kunpeng-tiny
+/kunpeng-tinypng
+/library-read-*/
+*.app/
+*.dmg
+cli/skills/*/bin/
+.DS_Store

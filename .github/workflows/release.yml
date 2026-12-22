@@ -1,0 +1,167 @@
+name: Build & Release kunpeng-tinypng
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-client:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System development headers (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libxcb1-dev libfontconfig-dev libssl-dev libvulkan-dev libclang-dev \
+            libx11-dev libxi-dev libxrandr-dev libxkbcommon-dev libxdo-dev libzstd-dev
+
+      - name: Cache static native codecs
+        id: codec-cache
+        uses: actions/cache@v4
+        with:
+          path: codec-prefix
+          key: codecs-${{ runner.os }}-${{ runner.arch }}-webp1.6.0-jpeg3.1.2
+
+      - name: Build static native codecs
+        if: steps.codec-cache.outputs.cache-hit != 'true'
+        run: |
+          prefix="$PWD/codec-prefix"
+          if [[ "$RUNNER_OS" = Windows ]]; then prefix="$(cygpath -m "$prefix")"; fi
+          git clone --depth 1 --branch v1.6.0 https://github.com/webmproject/libwebp.git webp-src
+          git clone --depth 1 --branch 3.1.2 https://github.com/libjpeg-turbo/libjpeg-turbo.git jpeg-src
+          cmake -S webp-src -B webp-build \
+            -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF \
+            -DWEBP_BUILD_DWEBP=OFF -DWEBP_BUILD_VWEBP=OFF -DWEBP_BUILD_GIF2WEBP=OFF \
+            -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_WEBPMUX=OFF \
+            -DWEBP_BUILD_LIBWEBPMUX=ON
+          cmake --build webp-build --config Release --target install --parallel 3
+          cmake -S jpeg-src -B jpeg-build \
+            -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_TURBOJPEG=ON -DWITH_SIMD=OFF
+          cmake --build jpeg-build --config Release --target install --parallel 3
+          if [[ "$RUNNER_OS" = Windows ]]; then
+            cd codec-prefix/lib
+            for lib in webpmux webp sharpyuv turbojpeg; do
+              for f in "$lib-static.lib" "lib$lib.lib" "lib$lib-static.lib"; do
+                if [[ -f "$f" && ! -f "$lib.lib" ]]; then cp "$f" "$lib.lib"; fi
+              done
+              test -e "$lib.lib"
+            done
+          fi
+
+      - name: Set KP_PREFIX
+        run: |
+          prefix="$PWD/codec-prefix"
+          if [[ "$RUNNER_OS" = Windows ]]; then prefix="$(cygpath -m "$prefix")"; fi
+          echo "KP_PREFIX=$prefix" >> "$GITHUB_ENV"
+
+      - name: Test & build CLI and desktop client
+        run: |
+          cargo test --release --locked --manifest-path cli/Cargo.toml
+          cargo build --release --locked --manifest-path cli/Cargo.toml
+          cargo build --release --locked --manifest-path cli/desktop/Cargo.toml
+
+      - name: Package macOS client (DMG + CLI)
+        if: runner.os == 'macOS'
+        run: |
+          (cd cli && ./pack-mac.sh)
+          mkdir -p out dmg_stage cli_stage/skills/kunpeng-tinypng/bin
+          cp -R cli/kunpeng-tinypng.app dmg_stage/kunpeng-tinypng.app
+          ln -s /Applications dmg_stage/Applications
+          cat > dmg_stage/首次打开说明.txt <<'TXT'
+          鲲鹏轻图 · kunpeng-tinypng（macOS 客户端）
+
+          【安装方法】
+          将 kunpeng-tinypng.app 拖入右侧「Applications（应用程序）」文件夹即可。
+
+          【首次打开提示】
+          本应用为免费开源本地工具，未经过 Apple 付费开发者公证。如果首次双击时 macOS 提示“无法验证开发者”或“已损坏”：
+          1. 在「访达 → 应用程序」中，右键点击 kunpeng-tinypng.app，选择「打开」，再点击「仍要打开」；
+          2. 如果系统仍拦截（macOS Sequoia / Tahoe），打开「终端」粘贴运行以下一行命令后即可正常打开：
+             xattr -cr /Applications/kunpeng-tinypng.app
+
+          纯本地离线压缩，图片绝不上传，默认保持原分辨率，自动保存 -tiny 副本不覆盖原图。
+          TXT
+          hdiutil create -volname "鲲鹏轻图 · kunpeng-tinypng" -srcfolder dmg_stage -ov -format UDZO -imagekey zlib-level=9 out/kunpeng-tinypng-macOS-arm64.dmg
+          hdiutil verify out/kunpeng-tinypng-macOS-arm64.dmg
+          cp cli/skills/kunpeng-tinypng/SKILL.md cli/skills/kunpeng-tinypng/NOTICE.txt cli_stage/skills/kunpeng-tinypng/
+          cp cli/target/release/kunpeng-tinypng cli_stage/skills/kunpeng-tinypng/bin/
+          cp cli/Install-Skill.command cli_stage/
+          tar -czf out/kunpeng-tinypng-cli-macOS-arm64.tar.gz -C cli_stage .
+
+      - name: Package Linux client
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p out pkg/skills/kunpeng-tinypng/bin
+          cp cli/desktop/target/release/kunpeng-tinypng pkg/kunpeng-tinypng-desktop
+          cp cli/target/release/kunpeng-tinypng pkg/kunpeng-tinypng
+          cp cli/skills/kunpeng-tinypng/SKILL.md cli/skills/kunpeng-tinypng/NOTICE.txt pkg/skills/kunpeng-tinypng/
+          cp cli/target/release/kunpeng-tinypng pkg/skills/kunpeng-tinypng/bin/
+          tar -czf out/kunpeng-tinypng-Linux-x64.tar.gz -C pkg .
+
+      - name: Package Windows client
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p out pkg/skills/kunpeng-tinypng/bin
+          cp cli/desktop/target/release/kunpeng-tinypng.exe pkg/kunpeng-tinypng-desktop.exe
+          cp cli/target/release/kunpeng-tinypng.exe pkg/kunpeng-tinypng.exe
+          cp cli/skills/kunpeng-tinypng/SKILL.md cli/skills/kunpeng-tinypng/NOTICE.txt pkg/skills/kunpeng-tinypng/
+          cp cli/target/release/kunpeng-tinypng.exe pkg/skills/kunpeng-tinypng/bin/
+          powershell -NoProfile -Command "Compress-Archive -Path 'pkg/*' -DestinationPath 'out/kunpeng-tinypng-Windows-x64.zip' -Force"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-${{ runner.os }}-${{ runner.arch }}
+          path: out/*
+
+  build-web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native codec development headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebp-dev libturbojpeg0-dev pkg-config
+      - name: Test & build web server
+        run: |
+          cargo test --release --locked
+          cargo build --release --locked
+          mkdir -p out
+          tar -czf out/kunpeng-tinypng-web-Linux-x64.tar.gz -C target/release kunpeng-tinypng
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-Linux-x64
+          path: out/*
+
+  release:
+    needs: [build-client, build-web]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true

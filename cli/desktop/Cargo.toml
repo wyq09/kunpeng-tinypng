@@ -1,0 +1,17 @@
+[package]
+name="kunpeng-tinypng-desktop"
+version="1.0.0"
+edition="2021"
+
+[[bin]]
+name="kunpeng-tinypng"
+path="src/main.rs"
+
+[dependencies]
+gpui={version="0.2.2",features=["runtime_shaders"]}
+kp-image={path=".."}
+serde_json="1"
+
+[profile.release]
+strip="none"
+opt-level=2
